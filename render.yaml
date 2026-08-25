@@ -1,5 +1,13 @@
 # Render Blueprint — deploy with New → Blueprint and point it at this repo.
 # https://render.com/docs/blueprint-spec
+#
+# NOTE: Render's free tier does NOT support persistent disks, so there is no
+# disk here. The SQLite database lives in the app's local (ephemeral) storage
+# and may be reset when Render redeploys or restarts the service. Download the
+# Excel export from /admin regularly as a backup, and avoid pushing code during
+# the registration window. To make registrations fully durable, upgrade the
+# service to a paid plan and add a disk mounted at /var/data with
+# DB_PATH=/var/data/inferno.db.
 services:
   - type: web
     name: freshers-inferno
@@ -7,15 +15,7 @@ services:
     plan: free
     buildCommand: npm install
     startCommand: npm start
-    # Persistent disk so registrations survive restarts/redeploys.
-    disk:
-      name: inferno-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
-      # SQLite file lives on the mounted disk (see disk.mountPath above).
-      - key: DB_PATH
-        value: /var/data/inferno.db
       # Built-in node:sqlite needs a recent Node. Pin it explicitly.
       - key: NODE_VERSION
         value: "24"
