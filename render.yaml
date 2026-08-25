@@ -1,0 +1,25 @@
+# Render Blueprint — deploy with New → Blueprint and point it at this repo.
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: freshers-inferno
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    # Persistent disk so registrations survive restarts/redeploys.
+    disk:
+      name: inferno-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      # SQLite file lives on the mounted disk (see disk.mountPath above).
+      - key: DB_PATH
+        value: /var/data/inferno.db
+      # Built-in node:sqlite needs a recent Node. Pin it explicitly.
+      - key: NODE_VERSION
+        value: "24"
+      # Organizer console login. Username defaults to "host".
+      # Change this value in the Render dashboard if you want.
+      - key: ADMIN_PASSWORD
+        value: inferno26
