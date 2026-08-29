@@ -198,6 +198,14 @@ input[type="text"]:focus-visible {
   grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
   gap: 13px;
 }
+.pick-first {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 14px 4px;
+  color: var(--muted, #8a8a8a);
+  font-size: 14px;
+  font-style: italic;
+}
 .pool {
   position: relative;
   border: 1.5px solid var(--line);

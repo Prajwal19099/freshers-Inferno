@@ -1,19 +1,18 @@
 (function () {
   const statsEl = document.getElementById("stats");
-  const poolBars = document.getElementById("poolBars");
-  const sportBars = document.getElementById("sportBars");
+  const divisionStatsEl = document.getElementById("divisionStats");
+  const catFilterEl = document.getElementById("catFilter");
   const tbody = document.getElementById("tbody");
   const emptyEl = document.getElementById("empty");
 
+  let allRegs = [];
+  let activeFilter = "all"; // "all" | division id
+
   function showSkeleton() {
-    statsEl.innerHTML = Array.from({ length: 6 })
+    statsEl.innerHTML = Array.from({ length: 4 })
       .map(() => `<div class="stat"><div class="skel" style="height:30px;width:50%"></div><div class="skel" style="height:11px;margin-top:9px"></div></div>`)
       .join("");
-    const bars = Array.from({ length: 5 })
-      .map(() => `<div class="bar-row"><span class="skel" style="height:13px"></span><span class="skel"></span><span></span></div>`)
-      .join("");
-    poolBars.innerHTML = bars;
-    sportBars.innerHTML = bars;
+    divisionStatsEl.innerHTML = "";
   }
 
   async function load() {
@@ -23,40 +22,81 @@
       fetch("/api/registrations").then((r) => r.json())
     ]);
 
-    // Top stat tiles
-    const pools = Object.keys(stats.perPool);
+    allRegs = regs;
+    const divisions = stats.divisions || [];
+
+    // Top stat tiles: overall total + one per division.
     statsEl.innerHTML =
       tile(stats.total, "Total Players", true) +
-      pools.map((p) => tile(stats.perPool[p], p)).join("");
+      divisions.map((d) => tile(d.total, d.label + " Players")).join("");
 
-    // Pool bars
-    renderBars(poolBars, stats.perPool);
-    // Sport bars (sorted high → low)
-    const sortedSports = Object.fromEntries(
-      Object.entries(stats.perSport).sort((a, b) => b[1] - a[1])
+    // Per-division stat blocks (pool bars + sport bars).
+    divisionStatsEl.innerHTML = divisions
+      .map((d, i) => {
+        const sortedSports = Object.fromEntries(
+          Object.entries(d.perSport).sort((a, b) => b[1] - a[1])
+        );
+        return `
+          <section class="panel" style="margin-top:24px;">
+            <div class="step-head"><h2>${esc(d.label)} · ${d.total} player${d.total === 1 ? "" : "s"}</h2></div>
+            <div class="grid-2">
+              <div>
+                <div class="step-head"><h2 style="font-size:15px;">By pool</h2></div>
+                <div class="bars">${bars(d.perPool)}</div>
+              </div>
+              <div>
+                <div class="step-head"><h2 style="font-size:15px;">By sport</h2></div>
+                <div class="bars">${bars(sortedSports)}</div>
+              </div>
+            </div>
+          </section>`;
+      })
+      .join("");
+
+    // Category filter buttons for the table.
+    const buttons = [{ id: "all", label: "All" }].concat(
+      divisions.map((d) => ({ id: d.id, label: d.label }))
     );
-    renderBars(sportBars, sortedSports);
+    catFilterEl.innerHTML = buttons
+      .map(
+        (b) =>
+          `<button class="btn btn-sm${activeFilter === b.id ? " primary" : ""}" data-filter="${b.id}">${esc(b.label)}</button>`
+      )
+      .join("");
+    catFilterEl.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeFilter = btn.dataset.filter;
+        catFilterEl.querySelectorAll("button").forEach((b) => b.classList.remove("primary"));
+        btn.classList.add("primary");
+        renderTable();
+      });
+    });
 
-    // Table
-    if (!regs.length) {
+    renderTable();
+  }
+
+  function renderTable() {
+    const rows = activeFilter === "all" ? allRegs : allRegs.filter((r) => r.category === activeFilter);
+    if (!rows.length) {
       emptyEl.style.display = "block";
       tbody.innerHTML = "";
-    } else {
-      emptyEl.style.display = "none";
-      tbody.innerHTML = regs
-        .map((r, i) => {
-          const chips = r.sports.map((s) => `<span class="pill">${esc(s)}</span>`).join(" ");
-          return `<tr>
-            <td>${i + 1}</td>
-            <td><span class="nm">${esc(r.name)}</span></td>
-            <td>${esc(r.roll)}</td>
-            <td>${esc(r.pool)}</td>
-            <td>${chips}</td>
-            <td>${esc(fmtDate(r.created_at))}</td>
-          </tr>`;
-        })
-        .join("");
+      return;
     }
+    emptyEl.style.display = "none";
+    tbody.innerHTML = rows
+      .map((r, i) => {
+        const chips = r.sports.map((s) => `<span class="pill">${esc(s)}</span>`).join(" ");
+        return `<tr>
+          <td>${i + 1}</td>
+          <td>${esc(r.categoryLabel || r.category)}</td>
+          <td><span class="nm">${esc(r.name)}</span></td>
+          <td>${esc(r.roll)}</td>
+          <td>${esc(r.pool)}</td>
+          <td>${chips}</td>
+          <td>${esc(fmtDate(r.created_at))}</td>
+        </tr>`;
+      })
+      .join("");
   }
 
   function tile(n, label, isTotal) {
@@ -70,9 +110,9 @@
     return d.toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   }
 
-  function renderBars(container, obj) {
+  function bars(obj) {
     const max = Math.max(1, ...Object.values(obj));
-    container.innerHTML = Object.entries(obj)
+    return Object.entries(obj)
       .map(([k, v]) => {
         const pct = Math.round((v / max) * 100);
         return `<div class="bar-row">

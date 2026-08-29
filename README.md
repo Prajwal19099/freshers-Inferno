@@ -1,8 +1,17 @@
 # Freshers' Inferno '26 — Registration Portal
 
-Player registration portal for **Freshers' Inferno '26** (Men's Pools) — IIT Kanpur Games & Sports Council.
+Player registration portal for **Freshers' Inferno '26** — IIT Kanpur Games & Sports Council.
 
-Freshers register with their name and roll number, pick one of the five pools, and select up to four sports. Organizers get a live dashboard with per-pool / per-sport counts and a CSV export.
+Freshers register with their name and roll number, pick a **category** (Men's or
+Women's), choose one of that category's pools, and select up to four sports. Each
+category has its own pools and sport list:
+
+- **Men's** — 5 pools (Kshatriyas, Aryans, Nawabs, Marathas, Bhishmas), 19 sports.
+- **Women's** — 3 pools (Padmavati, Jodhabai, Laxmibai), 13 sports.
+
+Organizers get a live dashboard with per-category / per-pool / per-sport counts,
+a category filter on the player table, and CSV + Excel exports (the Excel file has
+a combined sheet plus a dedicated sheet per category and a summary).
 
 ## Stack
 
@@ -39,8 +48,10 @@ image file is missing falls back to a letter emblem automatically, so nothing br
 
 ## Rules enforced (server-side)
 
-- Name, roll number, pool, and **1–4 sports** are all required and validated.
-- Pool and sport values must match the official list (rejected otherwise).
+- Name, roll number, category, pool, and **1–4 sports** are all required and validated.
+- Pool and sport values must match the chosen category's official list (rejected otherwise) —
+  e.g. a Women's-only pool can't be submitted under the Men's category, and a sport
+  outside the category's list is rejected.
 - **Roll number is unique** — once a roll number registers, it's locked and any
   re-submission is rejected. Registrations are final; changes go through an organizer.
 
@@ -65,8 +76,10 @@ variables under the service's **Environment** tab.
 
 ## Configuration / editing
 
-- **Pools & sports** live in [`data.js`](data.js) — the single source of truth used by
-  both the server (validation) and the frontend (rendering). Edit there.
+- **Categories, pools & sports** live in [`data.js`](data.js) as the `DIVISIONS` array —
+  the single source of truth used by both the server (validation) and the frontend
+  (rendering). Add or edit a division/pool/sport there and everything downstream
+  (form, dashboard, exports) follows.
 - `PORT` — server port (default `3000`).
 - `DB_PATH` — SQLite file location (default `./inferno.db`).
 

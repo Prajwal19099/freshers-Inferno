@@ -3,7 +3,7 @@ const crypto = require("node:crypto");
 const express = require("express");
 const ExcelJS = require("exceljs");
 const { DatabaseSync } = require("node:sqlite");
-const { POOLS, SPORTS, MAX_SPORTS } = require("./data");
+const { DIVISIONS, MAX_SPORTS } = require("./data");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -20,14 +20,25 @@ db.exec(`
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     roll        TEXT NOT NULL UNIQUE,
     name        TEXT NOT NULL,
+    category    TEXT NOT NULL DEFAULT 'mens', -- division id (mens / womens)
     pool        TEXT NOT NULL,
     sports      TEXT NOT NULL,            -- JSON array of sport names
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
 
-const POOL_NAMES = new Set(POOLS.map((p) => p.name));
-const SPORT_SET = new Set(SPORTS);
+// Migration: older databases (created before the Women's division) have no
+// `category` column. Add it, defaulting existing rows to the Men's division.
+const cols = db.prepare("PRAGMA table_info(registrations)").all();
+if (!cols.some((c) => c.name === "category")) {
+  db.exec("ALTER TABLE registrations ADD COLUMN category TEXT NOT NULL DEFAULT 'mens';");
+}
+
+// --- Division lookups (validation) --------------------------------------
+const DIVISION_MAP = new Map(DIVISIONS.map((d) => [d.id, d]));
+const DIVISION_LABEL = new Map(DIVISIONS.map((d) => [d.id, d.label]));
+const POOL_SETS = new Map(DIVISIONS.map((d) => [d.id, new Set(d.pools.map((p) => p.name))]));
+const SPORT_SETS = new Map(DIVISIONS.map((d) => [d.id, new Set(d.sports)]));
 
 // --- Host authentication -------------------------------------------------
 // The organizer console and all data/export endpoints are gated behind a
@@ -88,7 +99,7 @@ app.use(express.static(path.join(__dirname, "public")));
 
 // --- Public config (so frontend and server never drift) ------------------
 app.get("/api/config", (req, res) => {
-  res.json({ pools: POOLS, sports: SPORTS, maxSports: MAX_SPORTS });
+  res.json({ divisions: DIVISIONS, maxSports: MAX_SPORTS });
 });
 
 // --- Register ------------------------------------------------------------
@@ -96,23 +107,31 @@ app.post("/api/register", (req, res) => {
   const body = req.body || {};
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const roll = typeof body.roll === "string" ? body.roll.trim() : "";
+  const category = typeof body.category === "string" ? body.category.trim() : "";
   const pool = typeof body.pool === "string" ? body.pool.trim() : "";
   const sports = Array.isArray(body.sports) ? body.sports.map((s) => String(s).trim()) : [];
 
   // Validation
   if (!name) return res.status(400).json({ error: "Please enter your name." });
   if (!roll) return res.status(400).json({ error: "Please enter your roll number." });
-  if (!POOL_NAMES.has(pool)) return res.status(400).json({ error: "Please pick a valid pool." });
+
+  const division = DIVISION_MAP.get(category);
+  if (!division) return res.status(400).json({ error: "Please pick a category (Men's or Women's)." });
+
+  if (!POOL_SETS.get(category).has(pool)) {
+    return res.status(400).json({ error: "Please pick a valid pool for your category." });
+  }
 
   const uniqueSports = [...new Set(sports)];
   if (uniqueSports.length === 0) {
     return res.status(400).json({ error: "Pick at least one sport." });
   }
-  if (uniqueSports.length > MAX_SPORTS) {
-    return res.status(400).json({ error: `You can pick at most ${MAX_SPORTS} sports.` });
+  if (uniqueSports.length > division.maxSports) {
+    return res.status(400).json({ error: `You can pick at most ${division.maxSports} sports.` });
   }
+  const sportSet = SPORT_SETS.get(category);
   for (const s of uniqueSports) {
-    if (!SPORT_SET.has(s)) return res.status(400).json({ error: `Unknown sport: ${s}` });
+    if (!sportSet.has(s)) return res.status(400).json({ error: `Unknown sport for this category: ${s}` });
   }
 
   const rollKey = roll.toUpperCase();
@@ -127,8 +146,8 @@ app.post("/api/register", (req, res) => {
 
   try {
     db.prepare(
-      "INSERT INTO registrations (roll, name, pool, sports) VALUES (?, ?, ?, ?)"
-    ).run(rollKey, name, pool, JSON.stringify(uniqueSports));
+      "INSERT INTO registrations (roll, name, category, pool, sports) VALUES (?, ?, ?, ?, ?)"
+    ).run(rollKey, name, category, pool, JSON.stringify(uniqueSports));
   } catch (err) {
     if (err && /UNIQUE constraint failed/i.test(err.message || "")) {
       return res.status(409).json({
@@ -139,45 +158,55 @@ app.post("/api/register", (req, res) => {
     return res.status(500).json({ error: "Something went wrong. Please try again." });
   }
 
-  res.json({ ok: true, name, roll: rollKey, pool, sports: uniqueSports });
+  res.json({ ok: true, name, roll: rollKey, category, categoryLabel: division.label, pool, sports: uniqueSports });
 });
 
 // --- Admin data ----------------------------------------------------------
 app.get("/api/registrations", (req, res) => {
   const rows = db
-    .prepare("SELECT roll, name, pool, sports, created_at FROM registrations ORDER BY created_at DESC")
+    .prepare("SELECT roll, name, category, pool, sports, created_at FROM registrations ORDER BY created_at DESC")
     .all()
-    .map((r) => ({ ...r, sports: safeParse(r.sports) }));
+    .map((r) => ({
+      ...r,
+      categoryLabel: DIVISION_LABEL.get(r.category) || r.category,
+      sports: safeParse(r.sports)
+    }));
   res.json(rows);
 });
 
 app.get("/api/stats", (req, res) => {
-  const rows = db.prepare("SELECT pool, sports FROM registrations").all();
-  const total = rows.length;
+  const rows = db.prepare("SELECT category, pool, sports FROM registrations").all();
 
-  const perPool = Object.fromEntries(POOLS.map((p) => [p.name, 0]));
-  const perSport = Object.fromEntries(SPORTS.map((s) => [s, 0]));
-
-  for (const r of rows) {
-    if (perPool[r.pool] !== undefined) perPool[r.pool] += 1;
-    for (const s of safeParse(r.sports)) {
-      if (perSport[s] !== undefined) perSport[s] += 1;
+  const divisions = DIVISIONS.map((d) => {
+    const perPool = Object.fromEntries(d.pools.map((p) => [p.name, 0]));
+    const perSport = Object.fromEntries(d.sports.map((s) => [s, 0]));
+    let total = 0;
+    for (const r of rows) {
+      if (r.category !== d.id) continue;
+      total += 1;
+      if (perPool[r.pool] !== undefined) perPool[r.pool] += 1;
+      for (const s of safeParse(r.sports)) {
+        if (perSport[s] !== undefined) perSport[s] += 1;
+      }
     }
-  }
-  res.json({ total, perPool, perSport });
+    return { id: d.id, label: d.label, total, perPool, perSport };
+  });
+
+  res.json({ total: rows.length, divisions });
 });
 
 // --- CSV export ----------------------------------------------------------
 app.get("/admin/export.csv", (req, res) => {
   const rows = db
-    .prepare("SELECT roll, name, pool, sports, created_at FROM registrations ORDER BY pool, name")
+    .prepare("SELECT roll, name, category, pool, sports, created_at FROM registrations ORDER BY category, pool, name")
     .all();
 
-  const header = ["Roll Number", "Name", "Pool", "Sports", "Registered At"];
+  const header = ["Category", "Roll Number", "Name", "Pool", "Sports", "Registered At"];
   const lines = [header.map(csvCell).join(",")];
   for (const r of rows) {
     const sports = safeParse(r.sports).join("; ");
-    lines.push([r.roll, r.name, r.pool, sports, r.created_at].map(csvCell).join(","));
+    const cat = DIVISION_LABEL.get(r.category) || r.category;
+    lines.push([cat, r.roll, r.name, r.pool, sports, r.created_at].map(csvCell).join(","));
   }
 
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -188,19 +217,20 @@ app.get("/admin/export.csv", (req, res) => {
 // --- Excel export --------------------------------------------------------
 app.get("/admin/export.xlsx", async (req, res) => {
   const rows = db
-    .prepare("SELECT roll, name, pool, sports, created_at FROM registrations ORDER BY pool, name")
+    .prepare("SELECT roll, name, category, pool, sports, created_at FROM registrations ORDER BY category, pool, name")
     .all();
 
   const wb = new ExcelJS.Workbook();
   wb.creator = "Freshers' Inferno '26";
   wb.created = new Date();
 
-  // --- Sheet 1: all registrations ---
+  // --- Sheet 1: all registrations (both divisions) ---
   const ws = wb.addWorksheet("Registrations", {
     views: [{ state: "frozen", ySplit: 1 }]
   });
   ws.columns = [
     { header: "#", key: "idx", width: 6 },
+    { header: "Category", key: "category", width: 12 },
     { header: "Roll Number", key: "roll", width: 16 },
     { header: "Name", key: "name", width: 28 },
     { header: "Pool", key: "pool", width: 16 },
@@ -210,6 +240,7 @@ app.get("/admin/export.xlsx", async (req, res) => {
   rows.forEach((r, i) => {
     ws.addRow({
       idx: i + 1,
+      category: DIVISION_LABEL.get(r.category) || r.category,
       roll: r.roll,
       name: r.name,
       pool: r.pool,
@@ -218,31 +249,58 @@ app.get("/admin/export.xlsx", async (req, res) => {
     });
   });
   styleHeader(ws.getRow(1));
-  ws.autoFilter = { from: "A1", to: "F1" };
+  ws.autoFilter = { from: "A1", to: "G1" };
 
-  // --- Sheet 2: summary counts ---
-  const perPool = Object.fromEntries(POOLS.map((p) => [p.name, 0]));
-  const perSport = Object.fromEntries(SPORTS.map((s) => [s, 0]));
-  for (const r of rows) {
-    if (perPool[r.pool] !== undefined) perPool[r.pool] += 1;
-    for (const s of safeParse(r.sports)) {
-      if (perSport[s] !== undefined) perSport[s] += 1;
-    }
-  }
-
+  // --- Per-division sheets + summary ---
   const sum = wb.addWorksheet("Summary");
-  sum.addRow(["Total registrations", rows.length]);
-  sum.addRow([]);
-  sum.addRow(["By pool", "Count"]);
-  styleHeader(sum.getRow(3));
-  for (const p of POOLS) sum.addRow([p.name, perPool[p.name]]);
-  sum.addRow([]);
-  const sportHeadRow = sum.rowCount + 1;
-  sum.addRow(["By sport", "Count"]);
-  styleHeader(sum.getRow(sportHeadRow));
-  for (const s of SPORTS) sum.addRow([s, perSport[s]]);
-  sum.getColumn(1).width = 24;
+  sum.addRow(["Total registrations (all)", rows.length]);
+  sum.getColumn(1).width = 26;
   sum.getColumn(2).width = 12;
+
+  for (const d of DIVISIONS) {
+    const divRows = rows.filter((r) => r.category === d.id);
+    const perPool = Object.fromEntries(d.pools.map((p) => [p.name, 0]));
+    const perSport = Object.fromEntries(d.sports.map((s) => [s, 0]));
+    for (const r of divRows) {
+      if (perPool[r.pool] !== undefined) perPool[r.pool] += 1;
+      for (const s of safeParse(r.sports)) {
+        if (perSport[s] !== undefined) perSport[s] += 1;
+      }
+    }
+
+    // A dedicated sheet per division with just that division's players.
+    const dws = wb.addWorksheet(d.label, { views: [{ state: "frozen", ySplit: 1 }] });
+    dws.columns = [
+      { header: "#", key: "idx", width: 6 },
+      { header: "Roll Number", key: "roll", width: 16 },
+      { header: "Name", key: "name", width: 28 },
+      { header: "Pool", key: "pool", width: 16 },
+      { header: "Sports", key: "sports", width: 44 },
+      { header: "Registered At", key: "created_at", width: 22 }
+    ];
+    divRows.forEach((r, i) => {
+      dws.addRow({
+        idx: i + 1,
+        roll: r.roll,
+        name: r.name,
+        pool: r.pool,
+        sports: safeParse(r.sports).join(", "),
+        created_at: r.created_at
+      });
+    });
+    styleHeader(dws.getRow(1));
+    dws.autoFilter = { from: "A1", to: "F1" };
+
+    // Summary block for this division.
+    sum.addRow([]);
+    const headRow = sum.rowCount + 1;
+    sum.addRow([`${d.label} — total`, divRows.length]);
+    styleHeader(sum.getRow(headRow));
+    sum.addRow(["By pool", "Count"]);
+    for (const p of d.pools) sum.addRow([p.name, perPool[p.name]]);
+    sum.addRow(["By sport", "Count"]);
+    for (const s of d.sports) sum.addRow([s, perSport[s]]);
+  }
 
   res.setHeader(
     "Content-Type",
